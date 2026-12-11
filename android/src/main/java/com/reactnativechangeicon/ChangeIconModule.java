@@ -3,6 +3,7 @@ package com.reactnativechangeicon;
 import androidx.annotation.NonNull;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.Application;
 import android.content.pm.PackageManager;
 import android.content.ComponentName;
@@ -17,6 +18,7 @@ import com.facebook.react.module.annotations.ReactModule;
 import com.reactnativechangeicon.NativeChangeIconSpec;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 @ReactModule(name = ChangeIconModule.NAME)
@@ -25,6 +27,7 @@ public class ChangeIconModule extends NativeChangeIconSpec implements Applicatio
     private final String packageName;
     private final Set<String> classesToKill = new HashSet<>();
     private Boolean iconChanged = false;
+    private boolean callbacksRegistered = false;
     private String componentClass = "";
 
     public ChangeIconModule(ReactApplicationContext reactContext) {
@@ -89,7 +92,10 @@ public class ChangeIconModule extends NativeChangeIconSpec implements Applicatio
         }
         this.classesToKill.add(this.componentClass);
         this.componentClass = activeClass;
-        activity.getApplication().registerActivityLifecycleCallbacks(this);
+        if (!callbacksRegistered) {
+            activity.getApplication().registerActivityLifecycleCallbacks(this);
+            callbacksRegistered = true;
+        }
         iconChanged = true;
     }
 
@@ -99,10 +105,34 @@ public class ChangeIconModule extends NativeChangeIconSpec implements Applicatio
         changeIcon(null, promise);
     }
 
-    private void completeIconChange() {
+    // Disabling the alias the app runs under finishes every activity of its task. So only do it
+    // when the app really went to the background: not for a configuration change, and not while
+    // another app's activity (camera, file picker, browser tab) sits on top of ours in our task.
+    // Then the user would lose that activity and the app looks crashed; we try again at the next stop.
+    private boolean anotherAppOnTopOfOurTask(Activity activity) {
+        try {
+            final ActivityManager am = (ActivityManager) activity.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+            if (am == null)
+                return false;
+            final List<ActivityManager.AppTask> tasks = am.getAppTasks();
+            for (ActivityManager.AppTask task : tasks) {
+                final ComponentName top = task.getTaskInfo().topActivity;
+                if (top != null && !this.packageName.equals(top.getPackageName()))
+                    return true;
+            }
+        } catch (Exception e) {
+            // Unknown: rather wait for the next stop than close the app
+            return true;
+        }
+        return false;
+    }
+
+    private void completeIconChange(Activity stopped) {
         if (!iconChanged)
             return;
-        final Activity activity = getCurrentActivity();
+        if (stopped != null && (stopped.isChangingConfigurations() || anotherAppOnTopOfOurTask(stopped)))
+            return;
+        final Activity activity = stopped != null ? stopped : getCurrentActivity();
         if (activity == null)
             return;
         
@@ -140,7 +170,7 @@ public class ChangeIconModule extends NativeChangeIconSpec implements Applicatio
 
     @Override
     public void onActivityStopped(Activity activity) {
-        completeIconChange();
+        completeIconChange(activity);
     }
 
     @Override
